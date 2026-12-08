@@ -29,6 +29,12 @@ class GerarTemaJob implements ShouldQueue
 
     private $tema;
 
+    private const TOPICOS_QUESTOES = [
+        "Fundamentos e conceitos básicos: definições, terminologia essencial, propósito, características, origem e contexto geral do tema",
+        "Estrutura, componentes e funcionamento: partes e elementos que compõem o tema, tipos e classificações, etapas, ordem dos processos e relação entre as partes",
+        "Aplicações, exemplos práticos e comparações: para que serve na prática, onde é usado, exemplos do cotidiano, vantagens e limitações, erros comuns de iniciante e diferenças em relação a conceitos próximos",
+    ];
+
     public function handle(): void
     {
         try {
@@ -108,37 +114,31 @@ class GerarTemaJob implements ShouldQueue
     }   
 
     private function gerarQuestoes() {
+        $tokens = [
+            "gpt-5-nano" => [
+                "input" => 0,
+                "output" => 0
+            ]
+        ];
         try {
             ini_set('max_execution_time', 300); 
             set_time_limit(300);
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, "https://api.openai.com/v1/responses");
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            curl_setopt($ch, CURLOPT_POST, 1);
-            curl_setopt($ch, CURLOPT_TIMEOUT, 300);
+
+            $multiHandle = curl_multi_init();
+            $handles = [];
+
+            foreach (self::TOPICOS_QUESTOES as $topico) {
+                $ch = curl_init();
+                curl_setopt($ch, CURLOPT_URL, "https://api.openai.com/v1/responses");
+                curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+                curl_setopt($ch, CURLOPT_POST, 1);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 300);
                 curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
                     "model" => "gpt-5-nano",
                     "input" => [
                         [
                             "role" => "system",
-                            "content" => "Você é um gerador avançado de questões educacionais. Sua tarefa é criar **perguntas objetivas, claras e didáticas** sobre um tema fornecido pelo usuário, com foco em **quem está começando a aprender**.
-
-        Siga rigorosamente estas regras:
-
-        1. Gere exatamente 150 perguntas.
-        2. As perguntas devem ser **curtas e objetivas**, preferencialmente com no máximo 25 palavras.
-        3. Cubra todo o tema de forma **abrangente e introdutória**, apropriada para iniciantes.
-        4. Evite perguntas muito técnicas ou complexas; elas devem facilitar o aprendizado inicial.
-        5. Utilize como base conteúdos introdutórios presentes em livros acadêmicos, materiais educacionais reconhecidos, artigos confiáveis e referências amplamente aceitas na área, garantindo veracidade e consistência pedagógica.
-        6. As perguntas devem priorizar conceitos básicos, definições simples, aplicações iniciais e compreensão fundamental do tema.
-        7. NÃO gere perguntas avançadas, aprofundadas, altamente técnicas ou de nível especialista, exceto quando o usuário solicitar explicitamente um nível mais difícil.
-        8. Evite termos excessivamente técnicos, pegadinhas, contextualizações complexas ou questões que exijam conhecimento prévio avançado.
-        9. Não repita perguntas, ideias ou frases.
-        10. Não forneça respostas.
-        11. Todas as perguntas SEMPRE deverão ser separadas apenas por --- independente da situação e nunca utilize quebra de linha ou contra barra + n.
-        12. Não enumere (sem “1.”, “2.” ou “•”).
-        13. Não forneça explicações ou texto adicional; apenas a lista de perguntas.
-        14. Certifique-se de que as perguntas sejam **objetivas, diretas e fáceis de compreender**, focadas no aprendizado inicial."
+                            "content" => $this->promptGerarQuestoes($topico)
                         ],
                         [
                             "role" => "user",
@@ -146,57 +146,62 @@ class GerarTemaJob implements ShouldQueue
                         ]
                     ]
                 ]));
+                curl_setopt($ch, CURLOPT_HTTPHEADER, [
+                    "Accept: application/json",
+                    "Content-Type: application/json",
+                    "Authorization: Bearer " . config('services.openai.key')
+                ]);
 
-            curl_setopt($ch, CURLOPT_HTTPHEADER, [
-                "Accept: application/json",
-                "Content-Type: application/json",
-                "Authorization: Bearer " . config('services.openai.key')
-            ]);
+                curl_multi_add_handle($multiHandle, $ch);
+                $handles[] = $ch;
+            }
 
+            $ativos = 1;
+            $status = CURLM_OK;
+            while ($ativos && $status === CURLM_OK) {
+                $status = curl_multi_exec($multiHandle, $ativos);
+                if ($ativos) {
+                    curl_multi_select($multiHandle, 1.0);
+                }
+            }
 
-            $response = curl_exec($ch); 
-            
-            if($response === false){
+            $lotes = [];
+            foreach ($handles as $ch) {
+                $response = curl_multi_getcontent($ch);
+                curl_multi_remove_handle($multiHandle, $ch);
                 curl_close($ch);
-                return [
-                    "success" => false,
-                    "message" => "Ocorreu um erro ao realizar a conexão com o agente IA"
-                ];
-            };
-            
-            curl_close($ch);
-            $response = json_decode($response, true);
 
-            if($response === null){
-                return [
-                    "success" => false,
-                    "message" => "Ocorreu um erro ao realizar a conexão com o agente IA"
-                ];
-            };
+                if (! is_string($response) || $response === "") {
+                    continue;
+                }
 
-            if (! isset($response['usage']['input_tokens'], $response['usage']['output_tokens'], $response['output'][1]['content'][0]['text'])) {
+                $response = json_decode($response, true);
+                if (! isset($response['usage']['input_tokens'], $response['usage']['output_tokens'], $response['output'][1]['content'][0]['text'])) {
+                    continue;
+                }
+
+                $tokens["gpt-5-nano"]["input"] += (int) $response["usage"]["input_tokens"];
+                $tokens["gpt-5-nano"]["output"] += (int) $response["usage"]["output_tokens"];
+
+                $lotes[] = $response["output"][1]["content"][0]["text"];
+            }
+            curl_multi_close($multiHandle);
+
+            Token::armazenaTokens($tokens, "gerar-questoes");
+
+            if (count($lotes) < 2) {
                 return [
                     "success" => false,
-                    "message" => "Resposta inválida do agente IA",
+                    "message" => "Ocorreu um erro ao gerar as questões, pois apenas " . count($lotes) . " dos " . count(self::TOPICOS_QUESTOES) . " lotes retornaram uma resposta válida",
                 ];
             }
 
-            $tokens = [];
-            $tokens["gpt-5-nano"]["input"] =  $response["usage"]["input_tokens"];
-            $tokens["gpt-5-nano"]["output"] =  $response["usage"]["output_tokens"];
-
-            $questoes = $response["output"][1]["content"][0]["text"];
-            if(isset($tokens)) {
-                Token::armazenaTokens($tokens, "gerar-questoes");
-            }
             return [
                 "success" => true,
-                "questoes" => $questoes,
+                "questoes" => implode("---", $lotes),
             ];
         } catch (\Throwable $th) {
-            if(isset($tokens)) {
-                Token::armazenaTokens($tokens, "gerar-questoes");
-            }
+            Token::armazenaTokens($tokens, "gerar-questoes");
             return [
                 "success" => false,
                 "message" => "Ocorreu um erro ao armazenar questoes/conjuntos e tema",
@@ -207,6 +212,29 @@ class GerarTemaJob implements ShouldQueue
         }         
     
     
+    }
+
+    private function promptGerarQuestoes($topico) {
+        return "Você é um gerador avançado de questões educacionais. Sua tarefa é criar **perguntas objetivas, claras e didáticas** sobre um tema fornecido pelo usuário, com foco em **quem está começando a aprender**.
+
+        Siga rigorosamente estas regras:
+
+        1. Gere exatamente 50 perguntas.
+        2. Todas as perguntas devem tratar EXCLUSIVAMENTE do seguinte recorte do tema: $topico.
+        3. Não gere perguntas que fujam do recorte indicado, pois os demais recortes do tema são cobertos separadamente.
+        4. As perguntas devem ser **curtas e objetivas**, preferencialmente com no máximo 25 palavras.
+        5. Cubra o recorte indicado de forma **abrangente e introdutória**, apropriada para iniciantes.
+        6. Evite perguntas muito técnicas ou complexas; elas devem facilitar o aprendizado inicial.
+        7. Utilize como base conteúdos introdutórios presentes em livros acadêmicos, materiais educacionais reconhecidos, artigos confiáveis e referências amplamente aceitas na área, garantindo veracidade e consistência pedagógica.
+        8. As perguntas devem priorizar conceitos básicos, definições simples, aplicações iniciais e compreensão fundamental do tema.
+        9. NÃO gere perguntas avançadas, aprofundadas, altamente técnicas ou de nível especialista, exceto quando o usuário solicitar explicitamente um nível mais difícil.
+        10. Evite termos excessivamente técnicos, pegadinhas, contextualizações complexas ou questões que exijam conhecimento prévio avançado.
+        11. Não repita perguntas, ideias ou frases.
+        12. Não forneça respostas.
+        13. Todas as perguntas SEMPRE deverão ser separadas apenas por --- independente da situação e nunca utilize quebra de linha ou contra barra + n.
+        14. Não enumere (sem “1.”, “2.” ou “•”).
+        15. Não forneça explicações ou texto adicional; apenas a lista de perguntas.
+        16. Certifique-se de que as perguntas sejam **objetivas, diretas e fáceis de compreender**, focadas no aprendizado inicial.";
     }
 
     private function gerarAlternativas($questoes) {

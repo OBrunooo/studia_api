@@ -7,13 +7,23 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Validator;
 
 class PasswordResetController extends Controller {
 
     public function sendToken(Request $request) {
-        $request->validate([
-            'email' => 'required|email'
+        $validator = Validator::make($request->all(), [
+            'email' => 'required|email',
+        ], [
+            'email.required' => 'O campo email é obrigatório',
+            'email.email' => 'Digite um email válido',
         ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
         $user = User::where('email', $request->email)->first();
 
@@ -55,21 +65,26 @@ class PasswordResetController extends Controller {
 
     public function resetPassword(Request $request)
     {
-        $request->validate([
+        $validator = Validator::make($request->all(), [
             'email' => 'required|email',
             'token' => 'required|string|size:6',
             'senha' => 'required|min:8|confirmed',
         ], [
-            "email.required" => "O campo email é obrigatório",
-            "email.email" => "Digite um email válido",
-            "token.required" => "O campo token é obrigatório",
-            "token.string" => "Token inválido",
-            "token.size" => "Token inválido",
-            "senha.required" => "O campo senha é obrigatório",
-            "senha.confirmed" => "A confirmação do campo de senha não corresponde",
-            "senha.min" => "A senha precisa possuir no mínimo 8 caracteres" 
+            'email.required' => 'O campo email é obrigatório',
+            'email.email' => 'Digite um email válido',
+            'token.required' => 'O campo token é obrigatório',
+            'token.string' => 'Token inválido',
+            'token.size' => 'Token inválido',
+            'senha.required' => 'O campo senha é obrigatório',
+            'senha.confirmed' => 'A confirmação do campo de senha não corresponde',
+            'senha.min' => 'A senha precisa possuir no mínimo 8 caracteres',
         ]);
 
+        if ($validator->fails()) {
+            return response()->json([
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
         // busca token
         $passwordReset = DB::table('password_reset_tokens')

@@ -9,8 +9,9 @@ class Modelo extends Model
     protected $table = "modelos";
 
     protected $fillable = [
+        "id",
         "nome"
     ];
 
-    protected const MODELO_DEFAULT = 1;
+    public const MODELO_DEFAULT = 1;
 }

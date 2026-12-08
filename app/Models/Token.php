@@ -20,12 +20,9 @@ class Token extends Model
         try {
             foreach ($tokens as $nome_modelo => $token) {
                 $modelo = Modelo::where("nome", $nome_modelo)->first();
-                if(!$modelo) {
-                    $modelo = Modelo::MODELO_DEFAULT;
-                }
-                $modelo = $modelo->id;
+                $modeloId = $modelo ? $modelo->id : Modelo::MODELO_DEFAULT;
                 self::create([
-                    "modelo_id" => $modelo,
+                    "modelo_id" => $modeloId,
                     "input" => $token["input"],
                     "output" => $token["output"],
                     "funcao" => $funcao
